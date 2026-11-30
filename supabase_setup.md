@@ -8,9 +8,14 @@ use; never put a `service_role` or secret key in this site.
 
 In Supabase, open **SQL Editor**, create a query, paste in `supabase-setup.sql`,
 and run it. This also creates the private `student_academic_records` table used
-by User Mode. It allows each signed-in student to read and add their own
-records, but not update or delete existing entries. When applying the update
-to an existing site, run the full setup SQL again.
+by User Mode. Education details are stored in columns on that table; subjects,
+semester CGPAs, and school-year results are stored as related rows in
+`student_academic_subjects`, `student_academic_semesters`, and
+`student_academic_year_results`. The setup migrates existing JSON education
+records into these tables, then removes the JSON column. Each signed-in student
+can access only their own rows. Saving updated details replaces that student's
+previous records. When applying the update to an existing site, run the full
+setup SQL again.
 
 ## 2. Configure email confirmation redirects
 
