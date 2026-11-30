@@ -605,3 +605,4 @@ create policy "Admins delete profile photos"
 -- After registering and confirming the administrator account, run this separately:
 -- insert into public.admin_users (user_id)
 -- select id from auth.users where email = 'ADMIN_EMAIL';
+
