@@ -393,7 +393,7 @@
     <p>Your account is ready. Manage your education details and academic progress below.</p>
     <section class="education-workflow" aria-labelledby="education-heading">
       <h2 id="education-heading">Education details</h2>
-      <p>Keep your study history and semester results together. Previous entries are preserved when you make changes.</p>
+      <p>Keep your study history and semester results together in organized records.</p>
       <div id="education-content" aria-live="polite">
         <p>Verifying your account and checking for education records…</p>
       </div>
@@ -457,6 +457,77 @@
       return record ? record.details : null;
     }
 
+    async function hydrateAcademicRecords(academicRecords) {
+      if (!academicRecords.length) {
+        return [];
+      }
+
+      const recordIds = academicRecords.map((record) => record.id);
+      const [semesterResult, subjectResult, yearResult] = await Promise.all([
+        window.siteSupabase.from("student_academic_semesters").select("*").in("record_id", recordIds),
+        window.siteSupabase.from("student_academic_subjects").select("*").in("record_id", recordIds).order("sort_order"),
+        window.siteSupabase.from("student_academic_year_results").select("*").in("record_id", recordIds).order("sort_order")
+      ]);
+      for (const result of [semesterResult, subjectResult, yearResult]) {
+        if (result.error) {
+          throw result.error;
+        }
+      }
+
+      const semestersByRecord = new Map();
+      const subjectsByRecord = new Map();
+      const yearsByRecord = new Map();
+      (semesterResult.data || []).forEach((semester) => {
+        const semesters = semestersByRecord.get(semester.record_id) || [];
+        semesters.push({ number: semester.semester_number, cgpa: semester.cgpa, subjects: [] });
+        semestersByRecord.set(semester.record_id, semesters);
+      });
+      (subjectResult.data || []).forEach((subject) => {
+        const subjects = subjectsByRecord.get(subject.record_id) || [];
+        subjects.push(subject);
+        subjectsByRecord.set(subject.record_id, subjects);
+      });
+      (yearResult.data || []).forEach((result) => {
+        const years = yearsByRecord.get(result.record_id) || [];
+        years.push({ standard: result.standard, marks: result.marks, academicYear: result.academic_year });
+        yearsByRecord.set(result.record_id, years);
+      });
+
+      return academicRecords.map((record) => {
+        const subjects = subjectsByRecord.get(record.id) || [];
+        const semesters = (semestersByRecord.get(record.id) || []).sort((a, b) => a.number - b.number);
+        semesters.forEach((semester) => {
+          semester.subjects = subjects
+            .filter((subject) => subject.semester_number === semester.number)
+            .map((subject) => ({ name: subject.subject_name, credits: subject.credits }));
+        });
+        return {
+          ...record,
+          details: {
+            level: record.level,
+            stream: record.stream,
+            standard: record.standard,
+            admissionYear: record.admission_year,
+            academicYear: record.academic_year,
+            annualFees: record.annual_fees,
+            course: record.course,
+            semestersPerYear: record.semesters_per_year,
+            courseYears: record.course_years,
+            currentCourseYear: record.current_course_year,
+            currentSemester: record.current_semester,
+            totalSemesters: record.total_semesters,
+            percentage11: record.percentage_11,
+            passingYear11: record.passing_year_11,
+            percentage12: record.percentage_12,
+            passingYear12: record.passing_year_12,
+            subjects: subjects.filter((subject) => subject.semester_number == null).map((subject) => subject.subject_name),
+            semesters,
+            yearResults: yearsByRecord.get(record.id) || []
+          }
+        };
+      });
+    }
+
     function showWorkflowError(error) {
       educationMessage.textContent = error.message || "Could not save your education details. Please try again.";
       console.error("Could not update education records:", error);
@@ -497,7 +568,7 @@
           <table class="subject-table">
             <thead><tr><th>Subject</th><th>Credits</th></tr></thead>
             <tbody>${subjects.map((subject) =>
-              `<tr><td>${escapeHtml(subject.name)}</td><td>${escapeHtml(subject.credits)}</td></tr>`
+              `<tr><td>${escapeHtml(subject.name)}</td><td>${subject.credits == null ? "—" : escapeHtml(subject.credits)}</td></tr>`
             ).join("")}</tbody>
           </table>
           ${cgpa != null ? `<p><strong>CGPA:</strong> ${escapeHtml(cgpa)}</p>` : ""}
@@ -525,16 +596,11 @@
         ["12th passing year", details.passingYear12]
       ].filter(([, value]) => value !== undefined && value !== null && value !== "");
 
-      const subjectRows = details.subjects && details.subjects.length
-        ? `<tr><th>Subjects</th><td>${details.subjects.map((subject) => escapeHtml(subject)).join("<br>")}</td></tr>`
-        : "";
-
       return `
         <div class="table-wrap">
           <table class="details-table">
             <tbody>
               ${rows.map(([label, value]) => `<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join("")}
-              ${subjectRows}
             </tbody>
           </table>
         </div>`;
@@ -565,12 +631,27 @@
       educationContent.innerHTML = `
         <div class="workflow-card">
           <h3>Saved education history</h3>
-          <p class="record-history">These records are kept when you update or progress your studies.</p>
+          <p class="record-history">Progress is saved in your history. Updating details replaces earlier records.</p>
           ${records.map((record, index) => `
             <details class="semester-card">
               <summary>Record ${records.length - index} · ${escapeHtml(new Date(record.created_at).toLocaleDateString())}</summary>
               ${recordSummary(record)}
               ${educationDetailsTable(record.details)}
+              ${record.details && record.details.subjects && record.details.subjects.length ? `
+                <h4>Subjects</h4>
+                ${subjectTable(record.details.subjects.map((name) => ({ name, credits: null })))}
+              ` : ""}
+              ${record.details && record.details.yearResults && record.details.yearResults.length ? `
+                <h4>Year results</h4>
+                <div class="table-wrap">
+                  <table class="subject-table">
+                    <thead><tr><th>Standard</th><th>Marks</th><th>Academic year</th></tr></thead>
+                    <tbody>${record.details.yearResults.map((result) =>
+                      `<tr><td>${escapeHtml(result.standard)}</td><td>${escapeHtml(result.marks)}</td><td>${escapeHtml(result.academicYear)}</td></tr>`
+                    ).join("")}</tbody>
+                  </table>
+                </div>
+              ` : ""}
               ${record.details && record.details.semesters ? `
                 <h4>Semester details</h4>
                 ${record.details.semesters.map((semester) => `
@@ -819,24 +900,17 @@
 
     async function saveSnapshot(details, eventType) {
       showWorkflowMessage("");
-      if (eventType === "details-updated") {
-        const { error: deleteError } = await window.siteSupabase
-          .from("student_academic_records")
-          .delete()
-          .eq("user_id", signedInUserId);
-        if (deleteError) {
-          throw deleteError;
-        }
-      }
-      const { data, error } = await window.siteSupabase
-        .from("student_academic_records")
-        .insert({ user_id: signedInUserId, level: details.level, details, event_type: eventType })
-        .select("*")
-        .single();
+      const { data, error } = await window.siteSupabase.rpc(
+        "save_student_academic_record",
+        { record_data: { ...details, eventType } }
+      ).single();
       if (error) {
         throw error;
       }
-      records.unshift(data);
+      if (eventType === "details-updated") {
+        records = [];
+      }
+      records.unshift({ ...data, details: JSON.parse(JSON.stringify(details)) });
       renderHome();
     }
 
@@ -893,7 +967,7 @@
           <h3>Update ${escapeHtml(category === "marks" ? "school marks" : category === "semester" ? "semester subjects" : "study details")}</h3>
           <form id="update-form" data-category="${escapeHtml(category)}">
             <div class="workflow-grid">${formFields}${subjectFields}</div>
-            <div class="workflow-actions"><button type="submit">Save as a new record</button>${button("update", "Choose another detail", true)}</div>
+            <div class="workflow-actions"><button type="submit">Save latest details</button>${button("update", "Choose another detail", true)}</div>
           </form>
         </div>`;
     }
@@ -1231,7 +1305,7 @@
         if (recordsError) {
           throw recordsError;
         }
-        records = academicRecords || [];
+        records = await hydrateAcademicRecords(academicRecords || []);
         renderHome();
       } catch (error) {
         welcomeHeading.textContent = "Unable to load your account.";
